@@ -1,40 +1,69 @@
-name: Build the app
+name: Build Birthdays
+
 on:
   push:
+    paths:
+      - "**.zip"
+      - ".github/workflows/build.yml"
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: birthdays
+  cancel-in-progress: true
+
 jobs:
   build:
-    runs-on: macos-26
-    timeout-minutes: 25
+    runs-on: xcode-27
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - name: Find the newest version
+      - uses: actions/checkout@v7
+
+      - name: Pick the newest version
         run: |
-          n=0
-          find . -name "Birthdays*.zip" -not -path "./.git/*" > zips.txt
-          while read -r z; do n=$((n+1)); unzip -qo "$z" -d "unpacked$n"; done < zips.txt
-          best=0; P=""
-          find . -name project.yml -not -path "./.git/*" > found.txt
-          while read -r f; do v=$(grep -m1 CURRENT_PROJECT_VERSION "$f" | tr -dc 0-9); echo "Version $v in $f"; if [ "$v" -gt "$best" ]; then best=$v; P=$f; fi; done < found.txt
-          if [ -z "$P" ]; then echo "COPY FROM HERE: project.yml is missing"; find . -type f -not -path "./.git/*"; exit 1; fi
-          echo "Building version $best" | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "DIR=$(dirname "$P")" >> "$GITHUB_ENV"
-          X=$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)
-          if [ -z "$X" ]; then echo "COPY FROM HERE: no Xcode 27 on this Mac"; ls /Applications; exit 1; fi
-          echo "Using $(basename "$X")" | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "DEVELOPER_DIR=$X/Contents/Developer" >> "$GITHUB_ENV"
-      - name: Build
+          best=0
+          pick=""
+          for z in *.zip; do
+            [ -f "$z" ] || continue
+            n=$(unzip -p "$z" project.yml 2>/dev/null | sed -n 's/.*CURRENT_PROJECT_VERSION: *"\{0,1\}\([0-9][0-9]*\).*/\1/p' | head -n 1)
+            if [ -n "$n" ] && [ "$n" -gt "$best" ]; then
+              best=$n
+              pick=$z
+            fi
+          done
+          if [ -z "$pick" ]; then
+            echo "::error::No app zip found yet. Upload the Birthdays zip to the front page of the repo."
+            exit 1
+          fi
+          echo "::notice::Building version $best"
+          mkdir src
+          unzip -q "$pick" -d src
+
+      - name: Build the app
         run: |
-          cd "$DIR"
-          brew install xcodegen
+          command -v xcodegen >/dev/null || brew install xcodegen
+          cd src
           xcodegen generate
-          xcodebuild -project Birthdays.xcodeproj -scheme Birthdays -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > build.log 2>&1 || { echo "COPY FROM HERE"; grep -E "error:" build.log | sort -u | head -40; tail -15 build.log; exit 1; }
-      - name: Pack the app
+          if ! xcodebuild -project Cupcake.xcodeproj -scheme Cupcake -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build > build.log 2>&1; then
+            echo "===== COPY FROM HERE ====="
+            grep -E "error:" build.log | sort -u | head -n 60 || true
+            echo "----- end of log -----"
+            tail -n 30 build.log
+            echo "===== COPY TO HERE ====="
+            exit 1
+          fi
+
+      - name: Pack it for Sideloadly
         run: |
-          mkdir Payload
-          cp -R "$DIR/build/Build/Products/Release-iphoneos/Birthdays.app" Payload/
+          mkdir -p out/Payload
+          cp -R src/build/Build/Products/Release-iphoneos/Cupcake.app out/Payload/
+          cd out
           zip -qry Birthdays.ipa Payload
-      - uses: actions/upload-artifact@v4
+
+      - uses: actions/upload-artifact@v7
         with:
           name: Birthdays-app
-          path: Birthdays.ipa
+          path: out/Birthdays.ipa
+          if-no-files-found: error
