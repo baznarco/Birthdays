@@ -1,0 +1,40 @@
+name: Build the app
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Find the newest version
+        run: |
+          n=0
+          find . -name "Birthdays*.zip" -not -path "./.git/*" > zips.txt
+          while read -r z; do n=$((n+1)); unzip -qo "$z" -d "unpacked$n"; done < zips.txt
+          best=0; P=""
+          find . -name project.yml -not -path "./.git/*" > found.txt
+          while read -r f; do v=$(grep -m1 CURRENT_PROJECT_VERSION "$f" | tr -dc 0-9); echo "Version $v in $f"; if [ "$v" -gt "$best" ]; then best=$v; P=$f; fi; done < found.txt
+          if [ -z "$P" ]; then echo "COPY FROM HERE: project.yml is missing"; find . -type f -not -path "./.git/*"; exit 1; fi
+          echo "Building version $best" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "DIR=$(dirname "$P")" >> "$GITHUB_ENV"
+          X=$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)
+          if [ -z "$X" ]; then echo "COPY FROM HERE: no Xcode 27 on this Mac"; ls /Applications; exit 1; fi
+          echo "Using $(basename "$X")" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "DEVELOPER_DIR=$X/Contents/Developer" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          cd "$DIR"
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project Birthdays.xcodeproj -scheme Birthdays -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > build.log 2>&1 || { echo "COPY FROM HERE"; grep -E "error:" build.log | sort -u | head -40; tail -15 build.log; exit 1; }
+      - name: Pack the app
+        run: |
+          mkdir Payload
+          cp -R "$DIR/build/Build/Products/Release-iphoneos/Birthdays.app" Payload/
+          zip -qry Birthdays.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Birthdays-app
+          path: Birthdays.ipa
